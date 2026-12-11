@@ -3,7 +3,7 @@
   const CFG = window.PHOTO_APP_CONFIG || {};
   const { parseFamilyLink, authorizeUrl, redirectUri, readOAuthReturn } = window.pcloudHelpers;
   const L = window.Library;
-  const host = window.photoAppHost || null; // set by the desktop (Electron) wrapper, absent on the web
+  const host = window.photoAppHost || null; // set by the desktop (Electron) or phone (Capacitor) wrapper, absent on the web
 
   const GRID_THUMB = "320x320";
   const BIG_IMAGE = "2048x1024";
@@ -50,13 +50,14 @@
     const p = new URLSearchParams(location.hash.replace(/^#/, ""));
     return {
       album: p.get("album"), q: p.get("q"), settings: p.has("settings"), photo: p.get("photo"),
-      view: p.get("view"), dir: p.get("dir"), person: p.get("person"), otd: p.has("otd"),
+      view: p.get("view"), dir: p.get("dir"), person: p.get("person"), otd: p.has("otd"), show: p.get("show"),
     };
   }
 
   function baseOf(hash) {
     const p = new URLSearchParams(hash.replace(/^#/, ""));
     p.delete("photo");
+    p.delete("show");
     return p.toString();
   }
 
@@ -99,17 +100,28 @@
     }
 
     takeInviteLink();
+    // The phone app can carry the family link inside it, so there's nothing to paste.
+    if (!Store.getSource() && CFG.familyLink) {
+      const built = parseFamilyLink(CFG.familyLink);
+      if (built) Store.setSource({ type: "link", code: built.code, host: built.host });
+    }
     if (!history.state) history.replaceState({ depth: 0 }, "", location.hash || location.pathname + location.search);
     if (Store.getSource()) showSplash().then(hideSplash);
     await connect(Store.getSource());
   }
 
-  // Opened from a family invite like  https://site/#link=CODE ?  Returns true if it held one.
+  // Opened from a family invite like  https://site/#link=CODE  or  https://site/?link=CODE ?
+  // (Some chat apps cut off everything after #, so the ?link= form also works.)
+  // Returns true if it held one.
   function takeInviteLink() {
     const p = new URLSearchParams(location.hash.replace(/^#/, ""));
-    if (!p.get("link")) return false;
-    const parsed = parseFamilyLink(p.get("link"));
-    history.replaceState({ depth: 0 }, "", location.pathname + location.search);
+    const q = new URLSearchParams(location.search);
+    const code = p.get("link") || q.get("link");
+    if (!code) return false;
+    const parsed = parseFamilyLink(code);
+    q.delete("link");
+    const rest = q.toString();
+    history.replaceState({ depth: 0 }, "", location.pathname + (rest ? "?" + rest : ""));
     if (!parsed) {
       toast("That family link looks wrong. Ask Brian to send it again.");
       return true;
@@ -148,6 +160,8 @@
     state.lib = lib;
     state.folderById = new Map(lib.folders.map((f) => [String(f.id), f]));
     state.personByName = new Map((lib.people || []).map((p) => [p.name.toLowerCase(), p]));
+    state.photoById = new Map(lib.photos.map((p, i) => [String(p.id), i]));
+    state.photoByRel = new Map(lib.photos.map((p, i) => [String(p.rel || "").toLowerCase(), i]));
     // Photos inside each folder, counting its subfolders (for the folder view).
     state.deep = new Array(lib.folders.length).fill(0);
     for (let i = lib.folders.length - 1; i >= 0; i--) {
@@ -251,6 +265,8 @@
       if (b) b.hidden = false;
     });
     wireViewer();
+    wireSlideshow();
+    wireTv();
   }
 
   function setChrome({ title, back, search, menu }) {
@@ -280,11 +296,14 @@
       else if (r.dir || r.view === "folders") renderFolder(r.dir);
       else if (r.person) renderPerson(r.person);
       else if (r.view === "people") renderPeople();
+      else if (r.view === "favs") renderFavorites();
       else if (r.otd) renderOnThisDay();
       else renderTimeline();
     }
     if (r.photo && state.lib) openViewerFromRoute(r);
     else closeViewerUi();
+    if (r.show && state.lib) openSlideshowFromRoute(r);
+    else closeSlideshowUi();
   }
 
   function renderLoading() {
@@ -374,6 +393,7 @@
 
     const total = state.lib.photos.length;
     frag.append(h("p", { class: "summary", text: total.toLocaleString() + " photos in " + groups.reduce((n, g) => n + g.albums.length, 0).toLocaleString() + " albums" }));
+    frag.append(slideshowButton({ view: "all" }, "▶ Slideshow of all the photos"));
 
     const years = h("nav", { class: "year-strip", "aria-label": "Jump to a year" });
     for (const g of groups) {
@@ -419,7 +439,7 @@
     const head = h("div", { class: "album-head" },
       h("h2", { text: L.albumTitle(a) }),
       h("p", { class: "muted", text: [L.albumDate(a), a.photoIdx.length + " photos"].filter(Boolean).join(" · ") }),
-      downloadAllButton(a));
+      h("div", { class: "head-btns" }, slideshowButton({ album: a.id }), downloadAllButton(a)));
     main.replaceChildren(head, photoGrid(a.photoIdx, { album: a.id }));
   }
 
@@ -446,6 +466,7 @@
     }
     if (res.total) {
       frag.append(h("h2", { class: "section-head", text: res.total === 1 ? "1 photo" : res.total.toLocaleString() + " photos" }));
+      frag.append(slideshowButton({ q }));
       frag.append(photoGrid(res.all, { q }));
     }
     main.replaceChildren(frag);
@@ -466,19 +487,143 @@
         render(true);
       },
     });
+    const speedBtn = (sec, label) => h("button", {
+      class: "choice" + (Number(prefs.showSeconds) === sec ? " on" : ""),
+      "aria-pressed": Number(prefs.showSeconds) === sec ? "true" : "false",
+      text: label,
+      onclick: () => {
+        Store.setPrefs(Object.assign(prefs, { showSeconds: sec }));
+        render(true);
+      },
+    });
+    const look = window.Theme ? Theme.apply() : { theme: "light", mode: "light" };
+    const savePrefs = (change) => Store.setPrefs(Object.assign(Store.getPrefs(), change));
+    const themeBtn = (t) => h("button", {
+      class: "choice" + (look.theme === t.id ? " on" : ""),
+      "aria-pressed": look.theme === t.id ? "true" : "false",
+      text: t.name,
+      onclick: () => {
+        const change = { theme: t.id };
+        if (t.id === "custom" && !Store.getPrefs().custom) change.custom = Theme.startingColors();
+        savePrefs(change);
+        Theme.apply();
+        render(true);
+      },
+    });
+    let customRows = null;
+    if (window.Theme && look.theme === "custom") {
+      const colors = Theme.customColors(Store.getPrefs());
+      customRows = h("div", { class: "color-rows" },
+        Theme.PARTS.map((part) => h("label", { class: "color-row" },
+          h("span", { text: part.name }),
+          h("input", {
+            type: "color", value: colors[part.key], "aria-label": part.name + " color",
+            oninput: (e) => {
+              const custom = Object.assign(Theme.customColors(Store.getPrefs()), { [part.key]: e.target.value });
+              savePrefs({ custom });
+              Theme.apply();
+            },
+          }))),
+        h("button", { class: "big-btn secondary", text: "Start over from Light", onclick: () => {
+          savePrefs({ custom: Object.assign({}, Theme.PALETTES.light) });
+          Theme.apply();
+          render(true);
+        } }));
+    }
     const updated = state.lib && state.lib.builtAt ? new Date(state.lib.builtAt).toLocaleString() : "never";
     const who = state.source.type === "owner" ? "Signed in to pCloud" : "Using the family link";
     main.replaceChildren(h("section", { class: "panel settings" },
       h("h2", { text: "Text size" }),
       h("div", { class: "choices" }, sizeBtn("large", "Large"), sizeBtn("xl", "Extra large")),
+      window.Theme ? h("h2", { text: "Colors" }) : null,
+      window.Theme ? h("div", { class: "choices wrap" }, Theme.THEMES.map(themeBtn)) : null,
+      customRows,
+      h("h2", { text: "Slideshow speed" }),
+      h("div", { class: "choices" }, speedBtn(5, "Fast"), speedBtn(8, "Normal"), speedBtn(15, "Slow")),
       h("h2", { text: "New photos" }),
       h("p", { class: "muted", text: "Last checked: " + updated }),
       h("button", { class: "big-btn", disabled: state.refreshing, onclick: () => { refresh(true); render(true); },
         text: state.refreshing ? "Checking…" : "Check for new photos" }),
       state.installPrompt ? h("button", { class: "big-btn secondary", onclick: installApp, text: "Put this app on my home screen" }) : null,
+      h("h2", { text: "Share this app" }),
+      h("p", { class: "muted", text: "Sends the app's web address and the Android download. It doesn't include the photo link." }),
+      h("button", { class: "big-btn secondary", onclick: shareApp, text: "Share this app" }),
+      h("h2", { text: "App updates" }),
+      h("p", { class: "muted", id: "appVersion", text: host && host.appVersion ? "Version …" : "" }),
+      h("button", { class: "big-btn secondary", onclick: checkAppUpdate, text: "Check for app update" }),
       h("h2", { text: "Connection" }),
       h("p", { class: "muted", text: who + "." }),
       h("button", { class: "big-btn danger", onclick: disconnect, text: "Disconnect from the photos" })));
+    showAppVersion();
+  }
+
+  // ----- share the app -----
+  // Only public addresses go out: the website and the Android download page. Never the photo link.
+  async function shareApp() {
+    const site = CFG.siteUrl || "";
+    const apk = "https://github.com/" + (CFG.updateRepo || "AtoZ0to90to9AtoZ/moms-photos") + "/releases/latest";
+    const name = CFG.appName || "TerryAnn";
+    const text = name + ", our family photo app.\n" +
+      (site ? "On a phone or computer: " + site + "\n" : "") +
+      "Android app: " + apk;
+    try {
+      if (host && host.shareText) return await host.shareText(name, text);
+      if (navigator.share) return await navigator.share({ title: name, text });
+    } catch (e) {
+      if (e && (e.name === "AbortError" || /cancel/i.test(e.message || ""))) return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("Copied. Paste it into a text or email.", 4000);
+    } catch (e) {
+      toast("Couldn't share from here. The address is " + (site || apk), 8000);
+    }
+  }
+
+  // ----- app updates -----
+  // Phone app (Android): asks GitHub for the newest release and installs it.
+  // Website: fetches the newest files and reloads. iPhone app: updates come with the app.
+  async function checkAppUpdate() {
+    if (host && host.appUpdate) {
+      toast("Checking for an update…", 2500);
+      try {
+        const u = await host.appUpdate.check(CFG.updateRepo || "AtoZ0to90to9AtoZ/moms-photos");
+        if (!u.newer) {
+          toast("You have the newest version" + (u.current ? " (" + u.current + ")" : "") + ".", 4000);
+          return;
+        }
+        if (!confirm("Version " + u.latest + " is ready. Download and install it now?")) return;
+        toast("Downloading the update…", 8000);
+        const msg = await host.appUpdate.install(u);
+        if (msg) toast(msg, 6000);
+      } catch (e) {
+        if (!/cancel/i.test((e && e.message) || "")) toast("Couldn't update. " + ((e && e.message) || ""), 6000);
+      }
+      return;
+    }
+    if (host && host.kind) {
+      toast(host.kind === "native-ios" ? "On iPhone, updates come with the app itself." : "This app updates when a new version is installed.", 5000);
+      return;
+    }
+    toast("Getting the newest version…", 3000);
+    try {
+      const reg = "serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration() : null;
+      if (reg) {
+        await reg.update();
+        const w = reg.installing || reg.waiting;
+        if (w) await new Promise((done) => {
+          w.addEventListener("statechange", () => w.state === "activated" && done());
+          setTimeout(done, 8000);
+        });
+      }
+    } catch (e) { /* reload anyway */ }
+    location.reload();
+  }
+
+  function showAppVersion() {
+    const el = $("appVersion");
+    if (!el || !host || !host.appVersion) return;
+    host.appVersion().then((v) => { if (v) el.textContent = "Version " + v; }).catch(() => (el.textContent = ""));
   }
 
   async function disconnect() {
@@ -504,6 +649,7 @@
   function homeTabs(active) {
     const tabs = [["timeline", "Timeline", {}], ["folders", "Folders", { view: "folders" }]];
     if (state.lib.people && state.lib.people.length) tabs.push(["people", "People", { view: "people" }]);
+    tabs.push(["favs", "♥ Favorites", { view: "favs" }]);
     return h("nav", { class: "tabs", "aria-label": "Ways to browse" }, tabs.map(([key, label, params]) =>
       h("button", { class: "tab" + (key === active ? " on" : ""), "aria-current": key === active ? "page" : null, text: label,
         onclick: () => key !== active && navigate(params, true) })));
@@ -530,7 +676,7 @@
     const otd = L.onThisDay(state.lib);
     setChrome({ title: otd.label, back: true, search: false, menu: false });
     main.replaceChildren(h("div", { class: "album-head" }, h("h2", { text: otd.label }),
-      h("p", { class: "muted", text: otd.photos.length + " photos from earlier years" })), photoGrid(otd.photos, { otd: 1 }));
+      h("p", { class: "muted", text: otd.photos.length + " photos from earlier years" }), slideshowButton({ otd: 1 })), photoGrid(otd.photos, { otd: 1 }));
   }
 
   // ----- Folders (like Google Drive) -----
@@ -549,7 +695,7 @@
         h("p", { class: "crumbs", text: ["Folders", ...(f.parentPath ? f.parentPath.split(" / ") : [])].join(" › ") }),
         h("h2", { text: f.name }),
         h("p", { class: "muted", text: state.deep[f.idx].toLocaleString() + " photos" + (f.children.length ? " in " + (f.children.length + (f.photoIdx.length ? 1 : 0)) + " folders" : "") }),
-        state.deep[f.idx] ? downloadAllButton(f) : null));
+        h("div", { class: "head-btns" }, slideshowButton({ dir: f.id }), state.deep[f.idx] ? downloadAllButton(f) : null)));
     }
     if (f.children.length) {
       const list = h("div", { class: "folder-list" });
@@ -585,7 +731,9 @@
         h("div", { class: "person-name", text: person.name }),
         h("div", { class: "person-count", text: person.photoIdx.length.toLocaleString() + " photos" })));
     }
-    main.replaceChildren(homeTabs("people"), grid);
+    const empty = state.lib.people.length ? null :
+      h("p", { class: "muted", text: "No one is named yet. Names show up here once the photo list (index.json) is added to the pCloud folder." });
+    main.replaceChildren(homeTabs("people"), empty || grid);
     observeThumbs(main);
   }
 
@@ -597,8 +745,300 @@
     }
     setChrome({ title: person.name, back: true, search: false, menu: false });
     main.replaceChildren(h("div", { class: "album-head" }, h("h2", { text: person.name }),
-      h("p", { class: "muted", text: person.photoIdx.length.toLocaleString() + " photos" })),
+      h("p", { class: "muted", text: person.photoIdx.length.toLocaleString() + " photos" }), slideshowButton({ person: person.name })),
       photoGrid(person.photoIdx, { person: person.name }));
+  }
+
+  // ----- Favorites: kept on this device only, no accounts -----
+  function favKey() {
+    return Store.sourceId(state.source);
+  }
+  // Photo indexes of the favorites, newest favorite first.
+  function favList() {
+    const out = [];
+    const seen = new Set();
+    for (const f of Store.getFavs(favKey())) {
+      let i = state.photoById.get(String(f.id));
+      if (i === undefined && f.rel) i = state.photoByRel.get(String(f.rel).toLowerCase());
+      if (i === undefined || seen.has(i)) continue;
+      seen.add(i);
+      out.push(i);
+    }
+    return out;
+  }
+  function isFav(p) {
+    const rel = String(p.rel || "").toLowerCase();
+    return Store.getFavs(favKey()).some((f) => String(f.id) === String(p.id) || (rel && String(f.rel || "").toLowerCase() === rel));
+  }
+  function toggleFav(p) {
+    const rel = String(p.rel || "").toLowerCase();
+    const list = Store.getFavs(favKey());
+    const keep = list.filter((f) => !(String(f.id) === String(p.id) || (rel && String(f.rel || "").toLowerCase() === rel)));
+    const adding = keep.length === list.length;
+    if (adding) keep.unshift({ id: p.id, rel: p.rel || "", at: Date.now() });
+    if (!Store.setFavs(favKey(), keep)) {
+      toast("Couldn't save that on this device. It may be full.");
+      return isFav(p);
+    }
+    return adding;
+  }
+
+  function renderFavorites() {
+    setChrome({ title: CFG.appName, back: false, search: true, menu: true });
+    const list = favList();
+    const frag = document.createDocumentFragment();
+    frag.append(homeTabs("favs"));
+    if (!list.length) {
+      frag.append(h("section", { class: "panel" },
+        h("h2", { text: "No favorites yet" }),
+        h("p", { class: "muted", text: "Open a photo and tap ♡ Favorite. It shows up here, on this phone or computer only." })));
+      main.replaceChildren(frag);
+      return;
+    }
+    frag.append(h("div", { class: "album-head" },
+      h("p", { class: "muted", text: list.length.toLocaleString() + (list.length === 1 ? " favorite" : " favorites") + ", kept on this device" }),
+      slideshowButton({ view: "favs" })));
+    frag.append(photoGrid(list, { view: "favs" }));
+    main.replaceChildren(frag);
+    observeThumbs(main);
+  }
+
+  // ----- Slideshow -----
+  function slideshowButton(ctx, label) {
+    const r = Object.assign({}, ctx);
+    const list = viewerList(r).filter((i) => !state.lib.photos[i].video);
+    if (!list.length) return null;
+    return h("button", { class: "pill-btn light show-start", text: label || "▶ Slideshow", onclick: () => {
+      const params = Object.assign({}, ctx, { show: ctx.view === "all" ? "shuffle" : state.lib.photos[list[0]].id });
+      navigate(params);
+    } });
+  }
+
+  const show = { list: null, order: null, pos: 0, timer: null, barTimer: null, paused: false, shuffle: false, base: null, front: "A", token: 0, wake: null, startedFull: false };
+
+  function shuffled(arr, first) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    if (first !== undefined) {
+      const k = a.indexOf(first);
+      if (k > 0) [a[0], a[k]] = [a[k], a[0]];
+    }
+    return a;
+  }
+
+  function openSlideshowFromRoute(r) {
+    const base = baseOf(location.hash) + "|" + r.show;
+    if (!$("show").hidden && show.base === base) return;
+    const list = viewerList(r).filter((i) => !state.lib.photos[i].video);
+    if (!list.length) {
+      closeSlideshowUi();
+      return;
+    }
+    show.base = base;
+    show.list = list;
+    show.shuffle = r.show === "shuffle";
+    const start = state.photoById.get(String(r.show));
+    show.order = show.shuffle ? shuffled(list) : list.slice();
+    show.pos = Math.max(0, start === undefined ? 0 : show.order.indexOf(start));
+    show.paused = false;
+    $("show").hidden = false;
+    document.body.classList.add("showing");
+    $("showA").classList.remove("on");
+    $("showB").classList.remove("on");
+    updateShowBar();
+    showBar(true);
+    stayAwake(true);
+    showSlide();
+  }
+
+  function closeSlideshowUi() {
+    if ($("show").hidden) return;
+    $("show").hidden = true;
+    document.body.classList.remove("showing");
+    clearTimeout(show.timer);
+    clearTimeout(show.barTimer);
+    show.token++;
+    show.base = null;
+    for (const id of ["showA", "showB"]) {
+      $(id).removeAttribute("src");
+      $(id).classList.remove("on");
+    }
+    stayAwake(false);
+  }
+
+  function closeSlideshow() {
+    if (route().show) goBack();
+    else closeSlideshowUi();
+  }
+
+  // Keeps the screen on (and, in the phone app, hides the bars) while the slideshow runs.
+  async function stayAwake(on) {
+    if (host && host.slideshowMode) {
+      host.slideshowMode(on).catch(() => {});
+    } else if (on && navigator.wakeLock && !show.wake) {
+      try {
+        show.wake = await navigator.wakeLock.request("screen");
+        show.wake.addEventListener("release", () => (show.wake = null));
+      } catch (e) { /* not allowed here */ }
+    } else if (!on && show.wake) {
+      show.wake.release().catch(() => {});
+      show.wake = null;
+    }
+    const el = document.documentElement;
+    if (on && !document.fullscreenElement && el.requestFullscreen && !(host && /^native/.test(host.kind || ""))) {
+      el.requestFullscreen().then(() => (show.startedFull = true)).catch(() => {});
+    } else if (!on && show.startedFull && document.fullscreenElement && document.exitFullscreen) {
+      show.startedFull = false;
+      document.exitFullscreen().catch(() => {});
+    }
+  }
+
+  function showSeconds() {
+    const n = Number(Store.getPrefs().showSeconds);
+    return n >= 3 && n <= 60 ? n : 8;
+  }
+
+  async function showSlide() {
+    clearTimeout(show.timer);
+    const token = ++show.token;
+    const p = state.lib.photos[show.order[show.pos]];
+    const back = show.front === "A" ? $("showB") : $("showA");
+    const front = show.front === "A" ? $("showA") : $("showB");
+    let url = await state.pc.thumbUrl(p.id, BIG_IMAGE, false);
+    if (token !== show.token) return;
+    const ok = await new Promise((resolve) => {
+      back.onload = () => resolve(true);
+      back.onerror = () => {
+        const direct = state.pc.directThumbUrl(p.id, BIG_IMAGE, false);
+        if (back.src !== direct) back.src = url = direct;
+        else resolve(false);
+      };
+      back.alt = p.title;
+      back.src = url;
+    });
+    if (token !== show.token) return;
+    if (!ok) {
+      // Skip a photo that won't load.
+      show.timer = setTimeout(() => advance(1), 400);
+      return;
+    }
+    back.classList.add("on");
+    front.classList.remove("on");
+    show.front = show.front === "A" ? "B" : "A";
+    $("showTitle").textContent = p.title;
+    $("showDate").textContent = L.dateLabel(p.parsed, true);
+    window.TV.show({ url, type: "image/jpeg", title: p.title, subtitle: L.dateLabel(p.parsed, true) });
+    // Get the next one ready.
+    const n = show.order[(show.pos + 1) % show.order.length];
+    state.pc.thumbUrl(state.lib.photos[n].id, BIG_IMAGE, false).then((u) => {
+      const pre = new Image();
+      pre.referrerPolicy = "no-referrer";
+      pre.src = u;
+    });
+    if (!show.paused) show.timer = setTimeout(() => advance(1), showSeconds() * 1000);
+  }
+
+  function advance(d) {
+    if ($("show").hidden) return;
+    const len = show.order.length;
+    show.pos = (show.pos + d + len) % len;
+    showSlide();
+  }
+
+  function updateShowBar() {
+    $("showPause").textContent = show.paused ? "▶ Play" : "⏸ Pause";
+    $("showShuffle").setAttribute("aria-pressed", show.shuffle ? "true" : "false");
+    $("showShuffle").classList.toggle("on", show.shuffle);
+  }
+
+  // The buttons show when the screen is tapped, then fade while it plays.
+  function showBar(visible) {
+    clearTimeout(show.barTimer);
+    $("show").classList.toggle("bare", !visible);
+    if (visible && !show.paused) show.barTimer = setTimeout(() => $("show").classList.add("bare"), 4000);
+  }
+
+  function wireSlideshow() {
+    $("showClose").addEventListener("click", closeSlideshow);
+    $("showPause").addEventListener("click", () => {
+      show.paused = !show.paused;
+      updateShowBar();
+      showBar(true);
+      clearTimeout(show.timer);
+      if (!show.paused) show.timer = setTimeout(() => advance(1), 1500);
+    });
+    $("showShuffle").addEventListener("click", () => {
+      show.shuffle = !show.shuffle;
+      const cur = show.order[show.pos];
+      show.order = show.shuffle ? shuffled(show.list, cur) : show.list.slice();
+      show.pos = Math.max(0, show.order.indexOf(cur));
+      updateShowBar();
+      showBar(true);
+    });
+    $("showTv").addEventListener("click", tvButton);
+    // Tap: show or hide the buttons. Swipe: next or previous.
+    let downX = null;
+    const stage = $("show");
+    stage.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("button")) return;
+      downX = e.clientX;
+    });
+    stage.addEventListener("pointerup", (e) => {
+      if (downX === null) return;
+      const dx = e.clientX - downX;
+      downX = null;
+      if (Math.abs(dx) > 50) {
+        advance(dx < 0 ? 1 : -1);
+        showBar(true);
+      } else showBar($("show").classList.contains("bare"));
+    });
+    document.addEventListener("keydown", (e) => {
+      if ($("show").hidden) return;
+      if (e.key === "ArrowRight") advance(1);
+      else if (e.key === "ArrowLeft") advance(-1);
+      else if (e.key === " " || e.key === "Enter" || e.key === "MediaPlayPause") {
+        e.preventDefault();
+        $("showPause").click();
+      } else if (e.key === "Escape") closeSlideshow();
+      else return;
+      showBar(true);
+    });
+  }
+
+  // ----- TV (Google Cast) -----
+  function tvButtons() {
+    const tv = window.TV;
+    for (const id of ["tvBtn", "showTv"]) {
+      const b = $(id);
+      b.hidden = !tv.kind || !tv.available;
+      b.textContent = tv.connected ? "📺 On TV ✓" : "📺 TV";
+      b.classList.toggle("on", !!tv.connected);
+    }
+  }
+
+  async function tvButton() {
+    const tv = window.TV;
+    try {
+      if (tv.connected) {
+        await tv.stop();
+        toast("Stopped showing on the TV.", 2500);
+      } else {
+        await tv.connect();
+      }
+    } catch (e) {
+      const m = (e && (e.message || e.code || e)) + "";
+      if (!/cancel/i.test(m)) toast("Couldn't reach the TV. Check it's on the same Wi-Fi.", 5000);
+    }
+  }
+
+  function wireTv() {
+    const tv = window.TV;
+    $("tvBtn").addEventListener("click", tvButton);
+    tv.onChange(tvButtons);
+    tvButtons();
   }
 
   // ----- Download a whole album / folder as one zip -----
@@ -614,13 +1054,16 @@
     return h("button", { class: "pill-btn light", text: label, onclick: () => {
       if (bytes > 500 * 1024 * 1024 && !confirm("That's " + prettySize(bytes) + ". Use Wi-Fi. Download it all as one zip file?")) return;
       const url = state.pc.zipUrl(f.id, f.name || CFG.appName);
-      if (host && host.download) host.download(url, (f.name || "photos") + ".zip");
-      else {
-        const a = h("a", { href: url, rel: "noreferrer noopener" });
-        document.body.append(a);
-        a.click();
-        a.remove();
+      if (host && host.download) {
+        Promise.resolve(host.download(url, (f.name || "photos") + ".zip"))
+          .then((msg) => toast(typeof msg === "string" ? msg : "Download started. A big album takes a while.", 5000))
+          .catch((e) => toast("Couldn't start the download. " + ((e && e.message) || "")));
+        return;
       }
+      const a = h("a", { href: url, rel: "noreferrer noopener" });
+      document.body.append(a);
+      a.click();
+      a.remove();
       toast("Download started. A big album takes a while.", 4000);
     } });
   }
@@ -654,7 +1097,11 @@
       saved = JSON.parse(localStorage.getItem(SPLASH_KEY) || "null");
     } catch (e) { /* none */ }
     const src = Store.getSource();
-    if (saved && src && saved.src === Store.sourceId(src)) {
+    img.onload = () => img.classList.add("loaded");
+    const builtIn = builtSplashUrl();
+    if (builtIn) {
+      img.src = builtIn;
+    } else if (saved && src && saved.src === Store.sourceId(src)) {
       const pc = new PCloud(src);
       pc.thumbUrl(saved.id, "1024x1024", false).then((url) => {
         img.onerror = () => {
@@ -669,8 +1116,36 @@
       img.src = "icons/icon-512.png";
       img.classList.add("icon");
     }
-    img.onload = () => img.classList.add("loaded");
     return new Promise((resolve) => setTimeout(resolve, minMs));
+  }
+
+  // The phone app can carry its own opening photo (CFG.builtSplash, put in at build time and
+  // never on the website). The app keeps a copy, so an update built without it still has it.
+  const SPLASH_IMG_KEY = "momphotos.splashimg.v1";
+  function builtSplashUrl() {
+    let kept = null;
+    try {
+      kept = JSON.parse(localStorage.getItem(SPLASH_IMG_KEY) || "null");
+    } catch (e) { /* none */ }
+    if (CFG.builtSplash) {
+      if (!kept || kept.stamp !== CFG.builtSplashStamp) keepSplashCopy(CFG.builtSplash, CFG.builtSplashStamp);
+      return CFG.builtSplash;
+    }
+    return kept && kept.data ? kept.data : "";
+  }
+  function keepSplashCopy(url, stamp) {
+    const im = new Image();
+    im.onload = () => {
+      try {
+        const scale = Math.min(1, 1600 / Math.max(im.naturalWidth, im.naturalHeight));
+        const c = document.createElement("canvas");
+        c.width = Math.round(im.naturalWidth * scale);
+        c.height = Math.round(im.naturalHeight * scale);
+        c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+        localStorage.setItem(SPLASH_IMG_KEY, JSON.stringify({ stamp: stamp || "", data: c.toDataURL("image/jpeg", 0.85) }));
+      } catch (e) { /* storage full or blocked: the built-in file still works this time */ }
+    };
+    im.src = url;
   }
 
   function hideSplash() {
@@ -843,6 +1318,25 @@
   // A web app can't set the wallpaper itself. On Android the share sheet offers it
   // (pick Wallpapers, or Photos then "Use as"); on a computer we save the photo instead.
   async function wallpaper() {
+    const p = currentPhoto();
+    if (!p) return;
+    if (host && host.setWallpaper) {
+      // The Android app sets it straight away.
+      try {
+        const url = !p.video && p.size && p.size < 25 * 1024 * 1024 ? await state.pc.fileUrl(p.id) : state.pc.directThumbUrl(p.id, BIG_IMAGE, false);
+        const msg = await host.setWallpaper(url);
+        if (msg) toast(msg, 3000);
+      } catch (e) {
+        if (!/cancel/i.test((e && e.message) || "")) toast("Couldn't set the wallpaper. " + ((e && e.message) || ""));
+      }
+      return;
+    }
+    if (host && host.savesToPhotos) {
+      // iPhones don't let apps set the wallpaper: save it, then the person picks it in Photos.
+      await savePhoto();
+      toast("Open it in Photos, tap Share, then “Use as Wallpaper”.", 7000);
+      return;
+    }
     if (canShareFiles()) {
       toast("In the list, pick Wallpapers, or Photos then “Use as”.", 5000);
       await sharePhoto(true);
@@ -941,6 +1435,8 @@
       return person ? person.photoIdx : [];
     }
     if (r.otd) return L.onThisDay(state.lib).photos;
+    if (r.view === "favs") return favList();
+    if (r.view === "all") return state.lib.photos.map((p, i) => i);
     return [];
   }
 
@@ -1010,6 +1506,9 @@
     $("nextBtn").disabled = v.index === v.list.length - 1;
     $("shareBtn").hidden = !canShareFiles();
     $("wallBtn").hidden = !!p.video;
+    showFav(isFav(p));
+    $("showBtn").hidden = !v.list.some((i) => !state.lib.photos[i].video);
+    if (window.TV.prepare && window.TV.kind === "cast") window.TV.prepare();
 
     const img = $("viewerImg");
     const vid = $("viewerVideo");
@@ -1022,6 +1521,8 @@
         const url = await state.pc.fileUrl(p.id);
         if (token !== showToken) return;
         vid.src = url;
+        const vt = { mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm" }[(p.name.match(/\.([^.]+)$/) || [])[1] ? p.name.match(/\.([^.]+)$/)[1].toLowerCase() : ""];
+        if (vt) window.TV.show({ url, type: vt, title: p.title, subtitle: L.dateLabel(p.parsed, true) });
         $("viewerLoading").hidden = true;
       } catch (e) {
         if (token === showToken) $("viewerLoading").textContent = "Couldn't load this video.";
@@ -1042,6 +1543,7 @@
     if (token !== showToken) return;
     const loader = new Image();
     loader.referrerPolicy = "no-referrer";
+    window.TV.show({ url: bigUrl, type: "image/jpeg", title: p.title, subtitle: L.dateLabel(p.parsed, true) });
     loader.onload = () => {
       if (token !== showToken || zoom.hiRes) return;
       img.src = bigUrl;
@@ -1067,7 +1569,15 @@
     }
   }
 
+  function showFav(on) {
+    const b = $("favBtn");
+    b.textContent = on ? "♥ Favorite" : "♡ Favorite";
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+    b.classList.toggle("on", on);
+  }
+
   function canShareFiles() {
+    if (host && host.shareUrl) return true;
     try {
       return !!(navigator.canShare && navigator.share && navigator.canShare({ files: [new File([""], "x.jpg", { type: "image/jpeg" })] }));
     } catch (e) {
@@ -1086,15 +1596,17 @@
     toast("Saving…", 2000);
     try {
       const url = await state.pc.fileUrl(p.id, { download: true });
+      let msg = "Saved to your Downloads.";
       if (host && host.download) {
-        host.download(url, p.name);
+        const said = await host.download(url, p.name);
+        if (typeof said === "string") msg = said;
       } else {
         const a = h("a", { href: url, download: p.name, rel: "noreferrer noopener" });
         document.body.append(a);
         a.click();
         a.remove();
       }
-      toast("Saved to your Downloads.", 3000);
+      if (msg) toast(msg, 3000);
     } catch (e) {
       toast("Couldn't save this photo. " + (e.message || ""));
     }
@@ -1104,6 +1616,18 @@
     const p = currentPhoto();
     if (!p) return;
     if (!quiet) toast("Getting the photo ready to share…", 4000);
+    if (host && host.shareUrl) {
+      // Phone app: the native side downloads the file and opens the share sheet.
+      try {
+        const original = p.video ? p.size < 200 * 1024 * 1024 : p.size && p.size < 15 * 1024 * 1024;
+        const url = original ? await state.pc.fileUrl(p.id) : state.pc.directThumbUrl(p.id, BIG_IMAGE, false);
+        const name = original ? p.name : p.name.replace(/\.[^.]+$/, "") + ".jpg";
+        await host.shareUrl(url, name, p.title);
+      } catch (e) {
+        if (!/cancel/i.test((e && e.message) || "")) toast("Couldn't share this one. Try Save instead.");
+      }
+      return;
+    }
     let blob = null;
     // Try the original first (if it isn't huge), then the big preview from pCloud's API server.
     const attempts = [];
@@ -1142,6 +1666,20 @@
     $("saveBtn").addEventListener("click", savePhoto);
     $("shareBtn").addEventListener("click", () => sharePhoto(false));
     $("wallBtn").addEventListener("click", wallpaper);
+    $("favBtn").addEventListener("click", () => {
+      const p = currentPhoto();
+      if (!p) return;
+      const on = toggleFav(p);
+      showFav(on);
+      toast(on ? "Added to your Favorites." : "Taken out of your Favorites.", 2000);
+    });
+    $("showBtn").addEventListener("click", () => {
+      const p = currentPhoto();
+      if (!p || !state.viewer) return;
+      const params = Object.fromEntries(new URLSearchParams(state.viewer.base));
+      params.show = p.video ? (state.lib.photos[state.viewer.list.find((i) => !state.lib.photos[i].video)] || {}).id : p.id;
+      navigate(params, true);
+    });
     $("capAlbum").addEventListener("click", () => {
       const p = currentPhoto();
       if (!p) return;
@@ -1171,6 +1709,7 @@
   // ---------- offline shell ----------
   function registerServiceWorker() {
     if (!("serviceWorker" in navigator)) return;
+    if (host && /^native/.test(host.kind || "")) return; // the phone app carries its own files
     if (!/^https?:$/.test(location.protocol)) return; // desktop wrapper loads from disk; no need
     navigator.serviceWorker.register("sw.js").catch(() => {});
   }

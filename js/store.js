@@ -24,13 +24,39 @@
 
   function getPrefs() {
     try {
-      return Object.assign({ textSize: "large" }, JSON.parse(localStorage.getItem(PREFS) || "{}"));
+      return Object.assign({ textSize: "large", showSeconds: 8 }, JSON.parse(localStorage.getItem(PREFS) || "{}"));
     } catch (e) {
-      return { textSize: "large" };
+      return { textSize: "large", showSeconds: 8 };
     }
   }
   function setPrefs(p) {
     localStorage.setItem(PREFS, JSON.stringify(p));
+  }
+
+  // Favorites live only on this device, one list per photo source. Each is the pCloud file id
+  // plus its path, so a favorite survives the photo list being rebuilt.
+  const FAVS = "momphotos.favs.v1";
+  function allFavs() {
+    try {
+      const v = JSON.parse(localStorage.getItem(FAVS) || "{}");
+      return v && typeof v === "object" ? v : {};
+    } catch (e) {
+      return {};
+    }
+  }
+  function getFavs(srcId) {
+    const list = allFavs()[srcId];
+    return Array.isArray(list) ? list : [];
+  }
+  function setFavs(srcId, list) {
+    const all = allFavs();
+    all[srcId] = list;
+    try {
+      localStorage.setItem(FAVS, JSON.stringify(all));
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   function openDb() {
@@ -85,5 +111,5 @@
     }
   }
 
-  window.Store = { getSource, setSource, sourceId, getPrefs, setPrefs, loadLibrary, saveLibrary, clearAll };
+  window.Store = { getSource, setSource, sourceId, getPrefs, setPrefs, getFavs, setFavs, loadLibrary, saveLibrary, clearAll };
 })();

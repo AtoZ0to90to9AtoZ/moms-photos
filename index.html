@@ -7,11 +7,12 @@
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#2b2118">
   <meta name="description" content="Browse and search the family photos.">
-  <title>Mom's Photos</title>
+  <title>TerryAnn</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="stylesheet" href="styles.css">
+  <script src="js/theme.js"></script>
 </head>
 <body>
   <!-- Opening photo, shown for a few seconds every time the app opens -->
@@ -24,7 +25,7 @@
     <button class="icon-btn" id="backBtn" aria-label="Back" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 4.5 8 12l7.5 7.5" /></svg>
     </button>
-    <h1 class="title" id="title">Mom's Photos</h1>
+    <h1 class="title" id="title">TerryAnn</h1>
     <button class="icon-btn" id="menuBtn" aria-label="Settings" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
     </button>
@@ -57,6 +58,7 @@
     <div class="viewer-top">
       <button class="pill-btn" id="closeViewer">✕ Close</button>
       <span class="counter" id="counter"></span>
+      <button class="pill-btn tv-btn" id="tvBtn" hidden>📺 TV</button>
     </div>
     <div class="viewer-bottom">
       <div class="caption">
@@ -67,6 +69,8 @@
         <button class="cap-album" id="capAlbum"></button>
       </div>
       <div class="viewer-actions">
+        <button class="pill-btn fav-btn" id="favBtn" aria-pressed="false">♡ Favorite</button>
+        <button class="pill-btn" id="showBtn">▶ Slideshow</button>
         <button class="pill-btn" id="saveBtn">⬇ Save</button>
         <button class="pill-btn" id="shareBtn" hidden>↗ Share</button>
         <button class="pill-btn" id="wallBtn">▣ Wallpaper</button>
@@ -74,12 +78,27 @@
     </div>
   </div>
 
+  <!-- Slideshow: full screen, one photo after another (also on a TV) -->
+  <div class="show" id="show" hidden role="dialog" aria-modal="true" aria-label="Slideshow">
+    <img class="show-img" id="showA" alt="" referrerpolicy="no-referrer" draggable="false">
+    <img class="show-img" id="showB" alt="" referrerpolicy="no-referrer" draggable="false">
+    <div class="show-cap" id="showCap"><div class="show-title" id="showTitle"></div><div class="show-date" id="showDate"></div></div>
+    <div class="show-bar" id="showBar">
+      <button class="pill-btn" id="showClose">✕ Close</button>
+      <button class="pill-btn" id="showPause">⏸ Pause</button>
+      <button class="pill-btn" id="showShuffle" aria-pressed="false">🔀 Shuffle</button>
+      <button class="pill-btn tv-btn" id="showTv" hidden>📺 TV</button>
+    </div>
+  </div>
+
+
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="config.js"></script>
   <script src="js/pcloud.js"></script>
   <script src="js/library.js"></script>
   <script src="js/store.js"></script>
+  <script src="js/tv.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

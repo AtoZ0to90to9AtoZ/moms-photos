@@ -1,9 +1,9 @@
 // Keeps the app itself (not the photos) on the device so it opens offline and fast.
 // Bump VERSION whenever you change any app file.
-const VERSION = "momphotos-v2";
+const VERSION = "momphotos-v8";
 const SHELL = [
   "./", "index.html", "styles.css", "config.js", "manifest.webmanifest",
-  "js/pcloud.js", "js/library.js", "js/store.js", "js/app.js",
+  "js/theme.js", "js/pcloud.js", "js/library.js", "js/store.js", "js/tv.js", "js/app.js",
   "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png",
 ];
 

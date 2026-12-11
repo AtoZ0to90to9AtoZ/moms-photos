@@ -9,7 +9,8 @@
 
   // "2010-03 St Patrick's Day Parade" -> { year: 2010, month: 3, day: null, time: null, title: "St Patrick's Day Parade" }
   function parseName(name) {
-    const base = String(name).replace(/\.[A-Za-z0-9]{2,5}$/, "");
+    // "Undated" is how the home server marks files and folders with no date.
+    const base = String(name).replace(/\.[A-Za-z0-9]{2,5}$/, "").replace(/^\s*undated\b[\s_\-–—:,]*/i, "");
     const m = base.match(/^\s*((?:18|19|20)\d{2})(?:[-_.](\d{1,2}))?(?:[-_.](\d{1,2}))?(?:[ _T]+(\d{2})[:.]?(\d{2})(?:[:.]?\d{2})?)?(?![0-9])\s*[-_–—:,]*\s*(.*)$/);
     if (!m) return { year: null, month: null, day: null, hour: null, minute: null, title: base.trim() };
     const year = +m[1];
@@ -18,6 +19,11 @@
     const hour = day && m[4] && +m[4] < 24 ? +m[4] : null;
     const minute = hour !== null && m[5] && +m[5] < 60 ? +m[5] : null;
     return { year, month, day, hour, minute, title: (m[6] || "").trim() };
+  }
+
+  // Camera file names like PA080001, IMG_0042, DSC_0012 or IMG_20031008_090233 say nothing to the family.
+  function isCameraName(title) {
+    return /^(?:[A-Z]{1,5}[ _\-]?|[A-Za-z]{1,5}[_\-])?\d{3,}[A-Za-z0-9_\-]*(?:\s*\(\d+\))?$/.test(String(title).trim());
   }
 
   function dateLabel(p, withTime) {
@@ -104,7 +110,7 @@
           video: isVideo(item),
           size: item.size || 0,
           parsed: eff,
-          title: eff.title || p.title || item.name,
+          title: (eff.title && !isCameraName(eff.title) ? eff.title : "") || albumTitle(folder) || eff.title || item.name,
           sort: sortKey(eff, item.name),
           description: "",
           keywords: [],
@@ -283,7 +289,7 @@
     return dateLabel(f.parsed, false);
   }
 
-  const api = { parseName, dateLabel, normalize, buildLibrary, timeline, search, albumTitle, albumDate, onThisDay, yearsAgo, MONTHS };
+  const api = { parseName, isCameraName, dateLabel, normalize, buildLibrary, timeline, search, albumTitle, albumDate, onThisDay, yearsAgo, MONTHS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Library = api;
 })(typeof window !== "undefined" ? window : globalThis);
