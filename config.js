@@ -4,6 +4,9 @@ window.PHOTO_APP_CONFIG = {
   // Name shown at the top of the app.
   appName: "TerryAnn",
 
+  // Family photo link, built in so nobody has to paste it (Brian's choice, Dec 10).
+  familyLink: "https://u.pcloud.link/publink/show?code=kZmQxDJZbGc3j6mNGV4F8eQIWjutOhvILqU8pdUuY434fRkVJquS",
+
   // Only needed for "Sign in to pCloud" (the account owner's way in).
   // Get it from https://docs.pcloud.com/my_apps/ after registering the app (see README).
   // Leave empty and the sign-in button stays hidden; family links still work.
